@@ -1,0 +1,124 @@
+name: shop-ddd
+x-go: &go
+  restart: unless-stopped
+  healthcheck:
+    test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health"]
+    interval: 3s
+    timeout: 2s
+    retries: 20
+    start_period: 5s
+x-db-dep: &db-dep
+  postgres:
+    condition: service_healthy
+x-async-dep: &async-dep
+  postgres:
+    condition: service_healthy
+  rabbitmq:
+    condition: service_healthy
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres_demo
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./deployments/postgres/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d postgres"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: shop
+      RABBITMQ_DEFAULT_PASS: shop_demo
+    ports:
+      - "127.0.0.1:15672:15672"
+    volumes:
+      - rabbitdata:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+  identity:
+    <<: *go
+    build:
+      context: .
+      args: {TARGET: services/identity}
+    depends_on: *db-dep
+    environment:
+      DATABASE_URL: postgres://identity_app:identity_demo@postgres:5432/identity_db?sslmode=disable
+      JWT_SECRET: ${JWT_SECRET:-shop-local-demo-secret-change-me-123456789}
+  catalog:
+    <<: *go
+    build:
+      context: .
+      args: {TARGET: services/catalog}
+    depends_on: *db-dep
+    environment:
+      DATABASE_URL: postgres://catalog_app:catalog_demo@postgres:5432/catalog_db?sslmode=disable
+  inventory:
+    <<: *go
+    build:
+      context: .
+      args: {TARGET: services/inventory}
+    depends_on: *async-dep
+    environment:
+      DATABASE_URL: postgres://inventory_app:inventory_demo@postgres:5432/inventory_db?sslmode=disable
+      AMQP_URL: amqp://shop:shop_demo@rabbitmq:5672/
+  order:
+    <<: *go
+    build:
+      context: .
+      args: {TARGET: services/order}
+    depends_on:
+      <<: *async-dep
+      catalog:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://order_app:order_demo@postgres:5432/order_db?sslmode=disable
+      AMQP_URL: amqp://shop:shop_demo@rabbitmq:5672/
+      CATALOG_GRPC: catalog:9090
+  payment:
+    <<: *go
+    build:
+      context: .
+      args: {TARGET: services/payment}
+    depends_on: *async-dep
+    environment:
+      DATABASE_URL: postgres://payment_app:payment_demo@postgres:5432/payment_db?sslmode=disable
+      AMQP_URL: amqp://shop:shop_demo@rabbitmq:5672/
+      DEMO_PAYMENT: "true"
+  gateway:
+    <<: *go
+    build:
+      context: .
+      args: {TARGET: gateway}
+    depends_on:
+      identity: {condition: service_healthy}
+      catalog: {condition: service_healthy}
+      inventory: {condition: service_healthy}
+      order: {condition: service_healthy}
+      payment: {condition: service_healthy}
+    environment:
+      JWT_SECRET: ${JWT_SECRET:-shop-local-demo-secret-change-me-123456789}
+    ports:
+      - "127.0.0.1:8080:8080"
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    depends_on:
+      gateway: {condition: service_healthy}
+    ports:
+      - "127.0.0.1:3000:80"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+volumes:
+  pgdata:
+  rabbitdata:
