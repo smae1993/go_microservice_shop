@@ -6,22 +6,22 @@ import (
 
 	"shop/platform/httpx"
 	"shop/platform/id"
-	pg "shop/platform/postgres"
+	sqlitedb "shop/platform/sqlite"
 	h "shop/services/identity/internal/adapters/http"
-	repo "shop/services/identity/internal/adapters/postgres"
 	"shop/services/identity/internal/adapters/security"
+	repo "shop/services/identity/internal/adapters/sqlite"
 	"shop/services/identity/internal/application"
 )
 
 func main() {
 	ctx, cancel := httpx.Context()
 	defer cancel()
-	db, e := pg.Open(ctx, httpx.Env("DATABASE_URL", ""))
+	db, e := sqlitedb.Open(ctx, httpx.Env("DATABASE_URL", "./data/identity.db"))
 	if e != nil {
 		log.Fatal(e)
 	}
 	defer db.Close()
-	if e = pg.Migrate(ctx, db, repo.Schema(), false); e != nil {
+	if e = sqlitedb.Migrate(ctx, db, repo.Schema, false); e != nil {
 		log.Fatal(e)
 	}
 	secret := httpx.Env("JWT_SECRET", "")
@@ -32,7 +32,7 @@ func main() {
 	m := http.NewServeMux()
 	httpx.Health(m, db.PingContext)
 	h.Register(m, s)
-	if e = httpx.Serve(ctx, ":8080", m); e != nil {
+	if e = httpx.Serve(ctx, ":"+httpx.Env("HTTP_PORT", "7081"), m); e != nil {
 		log.Fatal(e)
 	}
 }

@@ -1,41 +1,23 @@
 name: shop-ddd
+
 x-go: &go
   restart: unless-stopped
   healthcheck:
-    test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health"]
+    test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:$$HTTP_PORT/health"]
     interval: 3s
     timeout: 2s
     retries: 20
     start_period: 5s
-x-db-dep: &db-dep
-  postgres:
-    condition: service_healthy
-x-async-dep: &async-dep
-  postgres:
-    condition: service_healthy
-  rabbitmq:
-    condition: service_healthy
+
 services:
-  postgres:
-    image: postgres:16-alpine
-    environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres_demo
-    volumes:
-      - pgdata:/var/lib/postgresql/data
-      - ./deployments/postgres/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d postgres"]
-      interval: 3s
-      timeout: 3s
-      retries: 30
   rabbitmq:
     image: rabbitmq:3.13-management-alpine
     environment:
       RABBITMQ_DEFAULT_USER: shop
       RABBITMQ_DEFAULT_PASS: shop_demo
     ports:
-      - "127.0.0.1:15672:15672"
+      - "127.0.0.1:${RABBITMQ_AMQP_PORT:-5672}:5672"
+      - "127.0.0.1:${RABBITMQ_UI_PORT:-15672}:15672"
     volumes:
       - rabbitdata:/var/lib/rabbitmq
     healthcheck:
@@ -43,55 +25,91 @@ services:
       interval: 5s
       timeout: 5s
       retries: 30
+
   identity:
     <<: *go
     build:
       context: .
       args: {TARGET: services/identity}
-    depends_on: *db-dep
     environment:
-      DATABASE_URL: postgres://identity_app:identity_demo@postgres:5432/identity_db?sslmode=disable
+      HTTP_PORT: "7081"
+      DATABASE_URL: /data/identity.db
       JWT_SECRET: ${JWT_SECRET:-shop-local-demo-secret-change-me-123456789}
+    volumes:
+      - identity_data:/data
+    ports:
+      - "127.0.0.1:${IDENTITY_PORT:-7081}:7081"
+
   catalog:
     <<: *go
     build:
       context: .
       args: {TARGET: services/catalog}
-    depends_on: *db-dep
     environment:
-      DATABASE_URL: postgres://catalog_app:catalog_demo@postgres:5432/catalog_db?sslmode=disable
+      HTTP_PORT: "7082"
+      GRPC_PORT: "7090"
+      DATABASE_URL: /data/catalog.db
+    volumes:
+      - catalog_data:/data
+    ports:
+      - "127.0.0.1:${CATALOG_PORT:-7082}:7082"
+      - "127.0.0.1:${CATALOG_GRPC_PORT:-7090}:7090"
+
   inventory:
     <<: *go
     build:
       context: .
       args: {TARGET: services/inventory}
-    depends_on: *async-dep
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
     environment:
-      DATABASE_URL: postgres://inventory_app:inventory_demo@postgres:5432/inventory_db?sslmode=disable
+      HTTP_PORT: "7083"
+      DATABASE_URL: /data/inventory.db
       AMQP_URL: amqp://shop:shop_demo@rabbitmq:5672/
+    volumes:
+      - inventory_data:/data
+    ports:
+      - "127.0.0.1:${INVENTORY_PORT:-7083}:7083"
+
   order:
     <<: *go
     build:
       context: .
       args: {TARGET: services/order}
     depends_on:
-      <<: *async-dep
+      rabbitmq:
+        condition: service_healthy
       catalog:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgres://order_app:order_demo@postgres:5432/order_db?sslmode=disable
+      HTTP_PORT: "7084"
+      DATABASE_URL: /data/order.db
       AMQP_URL: amqp://shop:shop_demo@rabbitmq:5672/
-      CATALOG_GRPC: catalog:9090
+      CATALOG_GRPC: catalog:7090
+    volumes:
+      - order_data:/data
+    ports:
+      - "127.0.0.1:${ORDER_PORT:-7084}:7084"
+
   payment:
     <<: *go
     build:
       context: .
       args: {TARGET: services/payment}
-    depends_on: *async-dep
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
     environment:
-      DATABASE_URL: postgres://payment_app:payment_demo@postgres:5432/payment_db?sslmode=disable
+      HTTP_PORT: "7085"
+      DATABASE_URL: /data/payment.db
       AMQP_URL: amqp://shop:shop_demo@rabbitmq:5672/
       DEMO_PAYMENT: "true"
+    volumes:
+      - payment_data:/data
+    ports:
+      - "127.0.0.1:${PAYMENT_PORT:-7085}:7085"
+
   gateway:
     <<: *go
     build:
@@ -104,21 +122,33 @@ services:
       order: {condition: service_healthy}
       payment: {condition: service_healthy}
     environment:
+      HTTP_PORT: "7080"
       JWT_SECRET: ${JWT_SECRET:-shop-local-demo-secret-change-me-123456789}
+      IDENTITY_URL: http://identity:7081
+      CATALOG_URL: http://catalog:7082
+      INVENTORY_URL: http://inventory:7083
+      ORDER_URL: http://order:7084
+      PAYMENT_URL: http://payment:7085
     ports:
-      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:${GATEWAY_PORT:-7080}:7080"
+
   frontend:
     build: ./frontend
     restart: unless-stopped
     depends_on:
       gateway: {condition: service_healthy}
     ports:
-      - "127.0.0.1:3000:80"
+      - "127.0.0.1:${FRONTEND_PORT:-3220}:80"
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
       interval: 5s
       timeout: 3s
       retries: 15
+
 volumes:
-  pgdata:
   rabbitdata:
+  identity_data:
+  catalog_data:
+  inventory_data:
+  order_data:
+  payment_data:

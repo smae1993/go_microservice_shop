@@ -1,36 +1,32 @@
-package postgres
+package sqlite
 
 import (
 	"context"
 	"database/sql"
-	"embed"
-	"errors"
-
-	"github.com/lib/pq"
+	_ "embed"
 
 	"shop/platform/fault"
+	sqlitedb "shop/platform/sqlite"
 	"shop/services/identity/internal/domain"
 )
 
 //go:embed schema.sql
-var schemaFS embed.FS
-
-func Schema() string { b, _ := schemaFS.ReadFile("schema.sql"); return string(b) }
+var Schema string
 
 type Repository struct{ DB *sql.DB }
 
 func (r Repository) Create(ctx context.Context, u *domain.User) error {
-	_, e := r.DB.ExecContext(ctx, `INSERT INTO users(id,email,password_hash,active) VALUES($1,$2,$3,$4)`, u.ID(), u.Email().String(), u.Hash(), u.Active())
-	var pe *pq.Error
-	if errors.As(e, &pe) && pe.Code == "23505" {
+	_, e := r.DB.ExecContext(ctx, `INSERT INTO users(id,email,password_hash,active) VALUES(?,?,?,?)`, u.ID(), u.Email().String(), u.Hash(), u.Active())
+	if sqlitedb.IsUniqueViolation(e) {
 		return fault.Conflict
 	}
 	return e
 }
+
 func (r Repository) ByEmail(ctx context.Context, email domain.Email) (*domain.User, error) {
 	var id, hash string
 	var active bool
-	e := r.DB.QueryRowContext(ctx, `SELECT id,password_hash,active FROM users WHERE email=$1`, email.String()).Scan(&id, &hash, &active)
+	e := r.DB.QueryRowContext(ctx, `SELECT id,password_hash,active FROM users WHERE email=?`, email.String()).Scan(&id, &hash, &active)
 	if e == sql.ErrNoRows {
 		return nil, fault.NotFound
 	}

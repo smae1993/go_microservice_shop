@@ -1,8 +1,12 @@
 COMPOSE ?= docker compose
-.PHONY: up down restart logs ps reset test test-unit smoke generate
+.PHONY: up down restart logs ps reset infra test test-unit smoke generate
 up:
 	$(COMPOSE) up -d --build --wait
-	@echo "Shop: http://localhost:3000 | API: http://localhost:8080 | RabbitMQ: http://localhost:15672"
+	@echo "Shop: http://localhost:3220 | Gateway: http://localhost:7080 | RabbitMQ: http://localhost:15672"
+	@echo "Services: identity=7081 | catalog=7082 (gRPC 7090) | inventory=7083 | order=7084 | payment=7085"
+infra:
+	$(COMPOSE) up -d --wait rabbitmq
+	@echo "RabbitMQ AMQP: 127.0.0.1:5672 | Management: http://localhost:15672"
 down:
 	$(COMPOSE) down
 restart:
@@ -12,12 +16,12 @@ logs:
 ps:
 	$(COMPOSE) ps
 reset:
-	@echo "Deleting demo databases and RabbitMQ volumes"
+	@echo "Deleting SQLite demo databases and RabbitMQ volumes"
 	$(COMPOSE) down -v --remove-orphans
 test:
 	docker build --target test -t shop-ddd:test .
 test-unit:
-	go test ./contracts/events ./platform/auth ./platform/httpx ./gateway/... ./services/.../internal/domain ./services/.../internal/application ./services/.../internal/adapters/http ./services/payment/internal/adapters/gateway
+	go test ./contracts/events ./platform/auth ./platform/httpx ./platform/sqlite ./gateway/... ./services/.../internal/domain ./services/.../internal/application ./services/.../internal/adapters/http ./services/.../internal/adapters/sqlite ./services/payment/internal/adapters/gateway
 smoke:
 	python3 scripts/smoke.py
 generate:

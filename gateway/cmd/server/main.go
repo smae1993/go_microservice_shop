@@ -37,7 +37,13 @@ func main() {
 	if len(secret) < 32 {
 		log.Fatal("JWT_SECRET must contain at least 32 bytes")
 	}
-	routes := []Route{route("/api/auth", httpx.Env("IDENTITY_URL", "http://identity:8080"), false), route("/api/products", httpx.Env("CATALOG_URL", "http://catalog:8080"), false), route("/api/stock", httpx.Env("INVENTORY_URL", "http://inventory:8080"), false), route("/api/orders", httpx.Env("ORDER_URL", "http://order:8080"), true), route("/api/payments", httpx.Env("PAYMENT_URL", "http://payment:8080"), true)}
+	routes := []Route{
+		route("/api/auth", httpx.Env("IDENTITY_URL", "http://127.0.0.1:7081"), false),
+		route("/api/products", httpx.Env("CATALOG_URL", "http://127.0.0.1:7082"), false),
+		route("/api/stock", httpx.Env("INVENTORY_URL", "http://127.0.0.1:7083"), false),
+		route("/api/orders", httpx.Env("ORDER_URL", "http://127.0.0.1:7084"), true),
+		route("/api/payments", httpx.Env("PAYMENT_URL", "http://127.0.0.1:7085"), true),
+	}
 	m := http.NewServeMux()
 	httpx.Health(m, nil)
 	m.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -65,7 +71,7 @@ func main() {
 		}
 		httpx.Error(w, httpx.ErrNotFound)
 	})
-	if e := httpx.Serve(ctx, ":8080", m); e != nil {
+	if e := httpx.Serve(ctx, ":"+httpx.Env("HTTP_PORT", "7080"), m); e != nil {
 		log.Fatal(e)
 	}
 }

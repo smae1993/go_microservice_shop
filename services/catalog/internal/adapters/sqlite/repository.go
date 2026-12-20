@@ -1,4 +1,4 @@
-package postgres
+package sqlite
 
 import (
 	"context"
@@ -28,13 +28,15 @@ func scan(s scanner) (*domain.Product, error) {
 	}
 	return domain.RestoreProduct(id, name, sku, m, active), nil
 }
+
 func (r Repository) Get(ctx context.Context, id string) (*domain.Product, error) {
-	p, e := scan(r.DB.QueryRowContext(ctx, `SELECT id,name,sku,unit_price,active FROM products WHERE id=$1`, id))
+	p, e := scan(r.DB.QueryRowContext(ctx, `SELECT id,name,sku,unit_price,active FROM products WHERE id=?`, id))
 	if e == sql.ErrNoRows {
 		return nil, fault.NotFound
 	}
 	return p, e
 }
+
 func (r Repository) List(ctx context.Context) ([]*domain.Product, error) {
 	rows, e := r.DB.QueryContext(ctx, `SELECT id,name,sku,unit_price,active FROM products ORDER BY id`)
 	if e != nil {

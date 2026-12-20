@@ -1,6 +1,13 @@
 {
     "cSpell.words": [
         "AMQP",
-        "httpx"
+        "catalogpb",
+        "healthcheck",
+        "httpx",
+        "protoc",
+        "protoimpl",
+        "protoreflect",
+        "rabbitdata",
+        "sqlitedb"
     ]
 }

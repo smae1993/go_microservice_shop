@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Black-box checkout tests. Run after make up. Consumes one stock item."""
 import json, os, time, urllib.request, urllib.error, uuid
-BASE=os.environ.get('SHOP_URL','http://localhost:8080')
+BASE=os.environ.get('SHOP_URL','http://localhost:7080')
 def api(path,method='GET',body=None,token=None,key=None,expect=200):
     headers={'Accept':'application/json'}
     if token: headers['Authorization']='Bearer '+token

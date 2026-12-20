@@ -8,26 +8,26 @@ import (
 	"google.golang.org/grpc"
 
 	"shop/platform/httpx"
-	pg "shop/platform/postgres"
+	sqlitedb "shop/platform/sqlite"
 	g "shop/services/catalog/internal/adapters/grpc"
 	h "shop/services/catalog/internal/adapters/http"
-	repo "shop/services/catalog/internal/adapters/postgres"
+	repo "shop/services/catalog/internal/adapters/sqlite"
 	"shop/services/catalog/internal/application"
 )
 
 func main() {
 	ctx, cancel := httpx.Context()
 	defer cancel()
-	db, e := pg.Open(ctx, httpx.Env("DATABASE_URL", ""))
+	db, e := sqlitedb.Open(ctx, httpx.Env("DATABASE_URL", "./data/catalog.db"))
 	if e != nil {
 		log.Fatal(e)
 	}
 	defer db.Close()
-	if e = pg.Migrate(ctx, db, repo.Schema, false); e != nil {
+	if e = sqlitedb.Migrate(ctx, db, repo.Schema, false); e != nil {
 		log.Fatal(e)
 	}
 	s := application.New(repo.Repository{DB: db})
-	lis, e := net.Listen("tcp", ":9090")
+	lis, e := net.Listen("tcp", ":"+httpx.Env("GRPC_PORT", "7090"))
 	if e != nil {
 		log.Fatal(e)
 	}
@@ -43,7 +43,7 @@ func main() {
 	m := http.NewServeMux()
 	httpx.Health(m, db.PingContext)
 	h.Register(m, s)
-	if e = httpx.Serve(ctx, ":8080", m); e != nil {
+	if e = httpx.Serve(ctx, ":"+httpx.Env("HTTP_PORT", "7082"), m); e != nil {
 		log.Fatal(e)
 	}
 }

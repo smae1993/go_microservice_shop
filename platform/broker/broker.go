@@ -12,7 +12,7 @@ import (
 
 	"shop/contracts/events"
 	"shop/platform/fault"
-	pg "shop/platform/postgres"
+	sqlitedb "shop/platform/sqlite"
 )
 
 var ErrPermanent = fault.Permanent
@@ -100,7 +100,7 @@ func relay(ctx context.Context, url string, db *sql.DB) error {
 		}
 	}
 	for ctx.Err() == nil {
-		found, err := pg.RelayOne(ctx, db, publish)
+		found, err := sqlitedb.RelayOne(ctx, db, publish)
 		if err != nil {
 			return err
 		}
