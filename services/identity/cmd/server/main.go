@@ -21,7 +21,7 @@ func main() {
 		log.Fatal(e)
 	}
 	defer db.Close()
-	if e = sqlitedb.Migrate(ctx, db, repo.Schema, false); e != nil {
+	if e = sqlitedb.Migrate(ctx, db, repo.Migrations, "migrations"); e != nil {
 		log.Fatal(e)
 	}
 	secret := httpx.Env("JWT_SECRET", "")

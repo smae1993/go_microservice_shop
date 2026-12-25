@@ -1,6 +1,0 @@
-/* Reading view only: Persian prose RTL, code and diagrams LTR. */
-.markdown-preview-view { direction: rtl; text-align: right; }
-.markdown-preview-view pre, .markdown-preview-view code, .markdown-preview-view .mermaid, .markdown-preview-view .mermaid svg { direction: ltr; text-align: left; unicode-bidi: isolate; }
-.markdown-preview-view table { direction: rtl; }
-.markdown-preview-view h1 { border-bottom: 1px solid var(--background-modifier-border); padding-bottom: .4em; }
-.markdown-preview-view blockquote { border-inline-start: 3px solid var(--interactive-accent); border-left: none; }

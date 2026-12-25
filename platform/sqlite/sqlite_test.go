@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"shop/contracts/events"
@@ -50,8 +51,37 @@ func TestSeenUniqueAndRelayWithoutBlockingWriters(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err = Migrate(ctx, db, `CREATE TABLE t (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE);`, true); err != nil {
+	migrations := fstest.MapFS{
+		"migrations/00001_init.sql": &fstest.MapFile{Data: []byte(`
+-- +goose Up
+CREATE TABLE IF NOT EXISTS t (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE);
+CREATE TABLE IF NOT EXISTS inbox_messages (
+    id TEXT PRIMARY KEY,
+    received_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+CREATE TABLE IF NOT EXISTS outbox_messages (
+    id TEXT PRIMARY KEY,
+    destination TEXT NOT NULL,
+    body TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    published_at TEXT
+);
+CREATE INDEX IF NOT EXISTS outbox_pending_idx
+    ON outbox_messages(created_at, id) WHERE published_at IS NULL;
+
+-- +goose Down
+DROP INDEX IF EXISTS outbox_pending_idx;
+DROP TABLE IF EXISTS outbox_messages;
+DROP TABLE IF EXISTS inbox_messages;
+DROP TABLE IF EXISTS t;
+`)},
+	}
+	if err = Migrate(ctx, db, migrations, "migrations"); err != nil {
 		t.Fatal(err)
+	}
+	// Re-running Migrate must be a no-op once applied.
+	if err = Migrate(ctx, db, migrations, "migrations"); err != nil {
+		t.Fatalf("idempotent Migrate: %v", err)
 	}
 
 	// Seen deduplication.

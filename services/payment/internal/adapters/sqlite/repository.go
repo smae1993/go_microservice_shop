@@ -3,66 +3,81 @@ package sqlite
 import (
 	"context"
 	"database/sql"
-	_ "embed"
+	"embed"
+	"errors"
 
 	"shop/contracts/events"
 	"shop/platform/fault"
 	sqlitedb "shop/platform/sqlite"
+	"shop/services/payment/internal/adapters/sqlite/dbgen"
 	"shop/services/payment/internal/application"
 	"shop/services/payment/internal/domain"
 )
 
-//go:embed schema.sql
-var Schema string
+//go:embed migrations/*.sql
+var Migrations embed.FS
 
 type Repository struct{ DB *sql.DB }
 type transaction struct {
 	ctx context.Context
 	tx  *sql.Tx
+	q   *dbgen.Queries
 }
 
 func (r Repository) Within(ctx context.Context, _ string, fn func(application.Transaction) error) error {
 	return sqlitedb.Tx(ctx, r.DB, func(tx *sql.Tx) error {
-		return fn(transaction{ctx, tx})
+		return fn(transaction{ctx: ctx, tx: tx, q: dbgen.New(tx)})
 	})
 }
 
 func (r Repository) Process(ctx context.Context, msg events.Envelope, fn func(application.Transaction) error) error {
 	return sqlitedb.Tx(ctx, r.DB, func(tx *sql.Tx) error {
-		seen, e := sqlitedb.Seen(ctx, tx, msg.ID)
-		if e != nil || seen {
-			return e
+		seen, err := sqlitedb.Seen(ctx, tx, msg.ID)
+		if err != nil || seen {
+			return err
 		}
-		return fn(transaction{ctx, tx})
+		return fn(transaction{ctx: ctx, tx: tx, q: dbgen.New(tx)})
 	})
 }
 
-func scan(row *sql.Row) (*domain.Payment, error) {
-	var id, order, customer, status, ref string
-	var amount int64
-	e := row.Scan(&id, &order, &customer, &amount, &status, &ref)
-	if e == sql.ErrNoRows {
-		return nil, fault.NotFound
-	}
-	if e != nil {
-		return nil, e
-	}
-	return domain.RestorePayment(id, order, customer, amount, domain.Status(status), ref)
+func toDomainPayment(row dbgen.Payment) (*domain.Payment, error) {
+	return domain.RestorePayment(row.ID, row.OrderID, row.CustomerID, row.Amount, domain.Status(row.Status), row.Reference)
 }
 
-const columns = `SELECT id,order_id,customer_id,amount,status,reference FROM payments WHERE order_id=?`
-
 func (t transaction) Find(id string) (*domain.Payment, error) {
-	return scan(t.tx.QueryRowContext(t.ctx, columns, id))
+	row, err := t.q.GetPaymentByOrderID(t.ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fault.NotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return toDomainPayment(row)
 }
 
 func (t transaction) Save(p *domain.Payment) error {
-	_, e := t.tx.ExecContext(t.ctx, `INSERT INTO payments(id,order_id,customer_id,amount,status,reference) VALUES(?,?,?,?,?,?) ON CONFLICT(order_id) DO UPDATE SET status=excluded.status,reference=excluded.reference`, p.ID(), p.OrderID(), p.CustomerID(), p.Amount(), p.Status(), p.Reference())
-	return e
+	return t.q.UpsertPayment(t.ctx, dbgen.UpsertPaymentParams{
+		ID:         p.ID(),
+		OrderID:    p.OrderID(),
+		CustomerID: p.CustomerID(),
+		Amount:     p.Amount(),
+		Status:     string(p.Status()),
+		Reference:  p.Reference(),
+	})
 }
 
 func (t transaction) Enqueue(m events.Envelope) error { return sqlitedb.Enqueue(t.ctx, t.tx, m) }
 
 func (r Repository) Get(ctx context.Context, customer, order string) (*domain.Payment, error) {
-	return scan(r.DB.QueryRowContext(ctx, columns+` AND customer_id=?`, order, customer))
+	row, err := dbgen.New(r.DB).GetPaymentByOrderIDAndCustomer(ctx, dbgen.GetPaymentByOrderIDAndCustomerParams{
+		OrderID:    order,
+		CustomerID: customer,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fault.NotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return toDomainPayment(row)
 }

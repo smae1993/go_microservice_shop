@@ -3,143 +3,144 @@ package sqlite
 import (
 	"context"
 	"database/sql"
-	_ "embed"
+	"embed"
+	"errors"
 	"fmt"
 
 	"shop/contracts/events"
 	"shop/platform/fault"
 	sqlitedb "shop/platform/sqlite"
+	"shop/services/order/internal/adapters/sqlite/dbgen"
 	"shop/services/order/internal/domain"
 )
 
-//go:embed schema.sql
-var Schema string
+//go:embed migrations/*.sql
+var Migrations embed.FS
 
 type Repository struct{ DB *sql.DB }
-type querier interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}
 
-func load(ctx context.Context, q querier, id, customer string) (*domain.Order, error) {
-	query := `SELECT customer_id,status,total,payment_ready,reason FROM orders WHERE id=?`
-	args := []any{id}
-	if customer != "" {
-		query += ` AND customer_id=?`
-		args = append(args, customer)
+func loadOrder(ctx context.Context, q *dbgen.Queries, id, customerID, status string, total int64, paymentReady bool, reason string) (*domain.Order, error) {
+	rows, err := q.ListOrderItemsByOrderID(ctx, id)
+	if err != nil {
+		return nil, err
 	}
-	var c, status, reason string
-	var total int64
-	var ready bool
-	e := q.QueryRowContext(ctx, query, args...).Scan(&c, &status, &total, &ready, &reason)
-	if e == sql.ErrNoRows {
-		return nil, fault.NotFound
-	}
-	if e != nil {
-		return nil, e
-	}
-	rows, e := q.QueryContext(ctx, `SELECT product_id,name,unit_price,quantity FROM order_items WHERE order_id=? ORDER BY product_id`, id)
-	if e != nil {
-		return nil, e
-	}
-	defer rows.Close()
-	var items []domain.Item
-	for rows.Next() {
-		var pid, name string
-		var p int64
-		var qty int
-		if e = rows.Scan(&pid, &name, &p, &qty); e != nil {
-			return nil, e
+	items := make([]domain.Item, 0, len(rows))
+	for _, row := range rows {
+		m, err := domain.NewMoney(row.UnitPrice)
+		if err != nil {
+			return nil, err
 		}
-		m, e := domain.NewMoney(p)
-		if e != nil {
-			return nil, e
+		item, err := domain.NewItem(row.ProductID, row.Name, m, int(row.Quantity))
+		if err != nil {
+			return nil, err
 		}
-		i, e := domain.NewItem(pid, name, m, qty)
-		if e != nil {
-			return nil, e
-		}
-		items = append(items, i)
+		items = append(items, item)
 	}
-	if e = rows.Err(); e != nil {
-		return nil, e
-	}
-	o, e := domain.RestoreOrder(id, c, items, domain.Status(status), ready, reason)
-	if e == nil && o.Total().Amount() != total {
+	o, err := domain.RestoreOrder(id, customerID, items, domain.Status(status), paymentReady, reason)
+	if err == nil && o.Total().Amount() != total {
 		return nil, fmt.Errorf("persisted total mismatch")
 	}
-	return o, e
+	return o, err
+}
+
+func loadByID(ctx context.Context, q *dbgen.Queries, id string) (*domain.Order, error) {
+	row, err := q.GetOrderByID(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fault.NotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return loadOrder(ctx, q, row.ID, row.CustomerID, row.Status, row.Total, row.PaymentReady, row.Reason)
+}
+
+func loadByIDAndCustomer(ctx context.Context, q *dbgen.Queries, id, customer string) (*domain.Order, error) {
+	row, err := q.GetOrderByIDAndCustomer(ctx, dbgen.GetOrderByIDAndCustomerParams{
+		ID:         id,
+		CustomerID: customer,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fault.NotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return loadOrder(ctx, q, row.ID, row.CustomerID, row.Status, row.Total, row.PaymentReady, row.Reason)
 }
 
 func (r Repository) Create(ctx context.Context, o *domain.Order, key, hash string, msg events.Envelope) (*domain.Order, error) {
 	result := o
-	e := sqlitedb.Tx(ctx, r.DB, func(tx *sql.Tx) error {
-		res, e := tx.ExecContext(ctx, `INSERT INTO orders(id,customer_id,request_key,request_hash,status,total) VALUES(?,?,?,?,?,?) ON CONFLICT(customer_id,request_key) DO NOTHING`, o.ID(), o.CustomerID(), key, hash, o.Status(), o.Total().Amount())
-		if e != nil {
-			return e
+	err := sqlitedb.Tx(ctx, r.DB, func(tx *sql.Tx) error {
+		q := dbgen.New(tx)
+		res, err := q.InsertOrderIfAbsent(ctx, dbgen.InsertOrderIfAbsentParams{
+			ID:          o.ID(),
+			CustomerID:  o.CustomerID(),
+			RequestKey:  key,
+			RequestHash: hash,
+			Status:      string(o.Status()),
+			Total:       o.Total().Amount(),
+		})
+		if err != nil {
+			return err
 		}
-		n, e := res.RowsAffected()
-		if e != nil {
-			return e
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
 		}
 		if n == 0 {
-			var id, old string
-			if e = tx.QueryRowContext(ctx, `SELECT id,request_hash FROM orders WHERE customer_id=? AND request_key=?`, o.CustomerID(), key).Scan(&id, &old); e != nil {
-				return e
+			existing, err := q.FindOrderRequest(ctx, dbgen.FindOrderRequestParams{
+				CustomerID: o.CustomerID(),
+				RequestKey: key,
+			})
+			if err != nil {
+				return err
 			}
-			if old != hash {
+			if existing.RequestHash != hash {
 				return fmt.Errorf("%w: reused key with different items", fault.Conflict)
 			}
-			result, e = load(ctx, tx, id, o.CustomerID())
-			return e
+			result, err = loadByIDAndCustomer(ctx, q, existing.ID, o.CustomerID())
+			return err
 		}
 		for _, i := range o.Items() {
-			if _, e = tx.ExecContext(ctx, `INSERT INTO order_items(order_id,product_id,name,unit_price,quantity) VALUES(?,?,?,?,?)`, o.ID(), i.ProductID(), i.Name(), i.Price().Amount(), i.Quantity()); e != nil {
-				return e
+			if err = q.InsertOrderItem(ctx, dbgen.InsertOrderItemParams{
+				OrderID:   o.ID(),
+				ProductID: i.ProductID(),
+				Name:      i.Name(),
+				UnitPrice: i.Price().Amount(),
+				Quantity:  int64(i.Quantity()),
+			}); err != nil {
+				return err
 			}
 		}
-		if e = saveEvents(ctx, tx, o); e != nil {
-			return e
+		if err = saveEvents(ctx, q, o); err != nil {
+			return err
 		}
 		return sqlitedb.Enqueue(ctx, tx, msg)
 	})
-	return result, e
+	return result, err
 }
 
 func (r Repository) Get(ctx context.Context, customer, id string) (*domain.Order, error) {
 	if customer == "" {
 		return nil, fault.Unauthorized
 	}
-	return load(ctx, r.DB, id, customer)
+	return loadByIDAndCustomer(ctx, dbgen.New(r.DB), id, customer)
 }
 
 func (r Repository) List(ctx context.Context, customer string) ([]*domain.Order, error) {
 	if customer == "" {
 		return nil, fault.Unauthorized
 	}
-	rows, e := r.DB.QueryContext(ctx, `SELECT id FROM orders WHERE customer_id=? ORDER BY created_at DESC LIMIT 50`, customer)
-	if e != nil {
-		return nil, e
+	q := dbgen.New(r.DB)
+	rows, err := q.ListOrdersByCustomer(ctx, customer)
+	if err != nil {
+		return nil, err
 	}
-	var ids []string
-	for rows.Next() {
-		var id string
-		if e = rows.Scan(&id); e != nil {
-			rows.Close()
-			return nil, e
-		}
-		ids = append(ids, id)
-	}
-	e = rows.Err()
-	rows.Close()
-	if e != nil {
-		return nil, e
-	}
-	var os []*domain.Order
-	for _, id := range ids {
-		o, e := r.Get(ctx, customer, id)
-		if e != nil {
-			return nil, e
+	os := make([]*domain.Order, 0, len(rows))
+	for _, row := range rows {
+		o, err := loadOrder(ctx, q, row.ID, row.CustomerID, row.Status, row.Total, row.PaymentReady, row.Reason)
+		if err != nil {
+			return nil, err
 		}
 		os = append(os, o)
 	}
@@ -148,56 +149,68 @@ func (r Repository) List(ctx context.Context, customer string) ([]*domain.Order,
 
 func (r Repository) Process(ctx context.Context, msg events.Envelope, apply func(*domain.Order) ([]events.Envelope, error)) error {
 	return sqlitedb.Tx(ctx, r.DB, func(tx *sql.Tx) error {
-		seen, e := sqlitedb.Seen(ctx, tx, msg.ID)
-		if e != nil || seen {
-			return e
+		seen, err := sqlitedb.Seen(ctx, tx, msg.ID)
+		if err != nil || seen {
+			return err
 		}
-		o, e := load(ctx, tx, msg.OrderID, "")
-		if e == fault.NotFound {
+		q := dbgen.New(tx)
+		o, err := loadByID(ctx, q, msg.OrderID)
+		if errors.Is(err, fault.NotFound) {
 			return fmt.Errorf("%w: order missing", fault.Permanent)
 		}
-		if e != nil {
-			return e
+		if err != nil {
+			return err
 		}
-		next, e := apply(o)
-		if e != nil {
-			return e
+		next, err := apply(o)
+		if err != nil {
+			return err
 		}
-		if _, e = tx.ExecContext(ctx, `UPDATE orders SET status=?,payment_ready=?,reason=? WHERE id=?`, o.Status(), o.PaymentReady(), o.Reason(), o.ID()); e != nil {
-			return e
+		if err = q.UpdateOrder(ctx, dbgen.UpdateOrderParams{
+			Status:       string(o.Status()),
+			PaymentReady: o.PaymentReady(),
+			Reason:       o.Reason(),
+			ID:           o.ID(),
+		}); err != nil {
+			return err
 		}
-		if e = saveEvents(ctx, tx, o); e != nil {
-			return e
+		if err = saveEvents(ctx, q, o); err != nil {
+			return err
 		}
 		for _, m := range next {
-			if e = sqlitedb.Enqueue(ctx, tx, m); e != nil {
-				return e
+			if err = sqlitedb.Enqueue(ctx, tx, m); err != nil {
+				return err
 			}
 		}
 		return nil
 	})
 }
 
-func saveEvents(ctx context.Context, tx *sql.Tx, o *domain.Order) error {
+func saveEvents(ctx context.Context, q *dbgen.Queries, o *domain.Order) error {
 	for _, event := range o.Events() {
-		if _, e := tx.ExecContext(ctx, `INSERT INTO order_events(order_id,kind) VALUES(?,?) ON CONFLICT DO NOTHING`, event.OrderID, event.Kind); e != nil {
-			return e
+		if err := q.InsertOrderEventIfAbsent(ctx, dbgen.InsertOrderEventIfAbsentParams{
+			OrderID: event.OrderID,
+			Kind:    string(event.Kind),
+		}); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
 func (r Repository) FindRequest(ctx context.Context, customer, key, hash string) (*domain.Order, error) {
-	var id, old string
-	e := r.DB.QueryRowContext(ctx, `SELECT id,request_hash FROM orders WHERE customer_id=? AND request_key=?`, customer, key).Scan(&id, &old)
-	if e == sql.ErrNoRows {
+	q := dbgen.New(r.DB)
+	existing, err := q.FindOrderRequest(ctx, dbgen.FindOrderRequestParams{
+		CustomerID: customer,
+		RequestKey: key,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fault.NotFound
 	}
-	if e != nil {
-		return nil, e
+	if err != nil {
+		return nil, err
 	}
-	if old != hash {
+	if existing.RequestHash != hash {
 		return nil, fmt.Errorf("%w: reused key with different items", fault.Conflict)
 	}
-	return load(ctx, r.DB, id, customer)
+	return loadByIDAndCustomer(ctx, q, existing.ID, customer)
 }

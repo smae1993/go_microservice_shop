@@ -1,0 +1,55 @@
+version: "2"
+sql:
+  - engine: "sqlite"
+    queries: "services/identity/internal/adapters/sqlite/queries.sql"
+    schema: "services/identity/internal/adapters/sqlite/migrations"
+    gen:
+      go:
+        package: "dbgen"
+        out: "services/identity/internal/adapters/sqlite/dbgen"
+        emit_empty_slices: true
+        overrides:
+          - column: "users.active"
+            go_type: "bool"
+
+  - engine: "sqlite"
+    queries: "services/catalog/internal/adapters/sqlite/queries.sql"
+    schema: "services/catalog/internal/adapters/sqlite/migrations"
+    gen:
+      go:
+        package: "dbgen"
+        out: "services/catalog/internal/adapters/sqlite/dbgen"
+        emit_empty_slices: true
+        overrides:
+          - column: "products.active"
+            go_type: "bool"
+
+  - engine: "sqlite"
+    queries: "services/inventory/internal/adapters/sqlite/queries.sql"
+    schema: "services/inventory/internal/adapters/sqlite/migrations"
+    gen:
+      go:
+        package: "dbgen"
+        out: "services/inventory/internal/adapters/sqlite/dbgen"
+        emit_empty_slices: true
+
+  - engine: "sqlite"
+    queries: "services/order/internal/adapters/sqlite/queries.sql"
+    schema: "services/order/internal/adapters/sqlite/migrations"
+    gen:
+      go:
+        package: "dbgen"
+        out: "services/order/internal/adapters/sqlite/dbgen"
+        emit_empty_slices: true
+        overrides:
+          - column: "orders.payment_ready"
+            go_type: "bool"
+
+  - engine: "sqlite"
+    queries: "services/payment/internal/adapters/sqlite/queries.sql"
+    schema: "services/payment/internal/adapters/sqlite/migrations"
+    gen:
+      go:
+        package: "dbgen"
+        out: "services/payment/internal/adapters/sqlite/dbgen"
+        emit_empty_slices: true

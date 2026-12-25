@@ -26,7 +26,7 @@ func main() {
 		log.Fatal(e)
 	}
 	defer db.Close()
-	if e = sqlitedb.Migrate(ctx, db, repo.Schema, true); e != nil {
+	if e = sqlitedb.Migrate(ctx, db, repo.Migrations, "migrations"); e != nil {
 		log.Fatal(e)
 	}
 	conn, e := grpc.NewClient(httpx.Env("CATALOG_GRPC", "127.0.0.1:7090"), grpc.WithTransportCredentials(insecure.NewCredentials()))

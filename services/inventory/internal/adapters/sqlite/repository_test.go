@@ -20,7 +20,7 @@ func TestRepositoryConcurrencyAndForeignKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err = sqlitedb.Migrate(ctx, db, Schema, true); err != nil {
+	if err = sqlitedb.Migrate(ctx, db, Migrations, "migrations"); err != nil {
 		t.Fatal(err)
 	}
 

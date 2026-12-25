@@ -22,7 +22,7 @@ func main() {
 		log.Fatal(e)
 	}
 	defer db.Close()
-	if e = sqlitedb.Migrate(ctx, db, repo.Schema, true); e != nil {
+	if e = sqlitedb.Migrate(ctx, db, repo.Migrations, "migrations"); e != nil {
 		log.Fatal(e)
 	}
 	s := application.New(repo.Repository{DB: db}, gateway.Demo{}, func() string { return "pay-" + id.New() })

@@ -3,35 +3,41 @@ package sqlite
 import (
 	"context"
 	"database/sql"
-	_ "embed"
+	"embed"
+	"errors"
 
 	"shop/platform/fault"
 	sqlitedb "shop/platform/sqlite"
+	"shop/services/identity/internal/adapters/sqlite/dbgen"
 	"shop/services/identity/internal/domain"
 )
 
-//go:embed schema.sql
-var Schema string
+//go:embed migrations/*.sql
+var Migrations embed.FS
 
 type Repository struct{ DB *sql.DB }
 
 func (r Repository) Create(ctx context.Context, u *domain.User) error {
-	_, e := r.DB.ExecContext(ctx, `INSERT INTO users(id,email,password_hash,active) VALUES(?,?,?,?)`, u.ID(), u.Email().String(), u.Hash(), u.Active())
-	if sqlitedb.IsUniqueViolation(e) {
+	q := dbgen.New(r.DB)
+	err := q.CreateUser(ctx, dbgen.CreateUserParams{
+		ID:           u.ID(),
+		Email:        u.Email().String(),
+		PasswordHash: u.Hash(),
+		Active:       u.Active(),
+	})
+	if sqlitedb.IsUniqueViolation(err) {
 		return fault.Conflict
 	}
-	return e
+	return err
 }
 
 func (r Repository) ByEmail(ctx context.Context, email domain.Email) (*domain.User, error) {
-	var id, hash string
-	var active bool
-	e := r.DB.QueryRowContext(ctx, `SELECT id,password_hash,active FROM users WHERE email=?`, email.String()).Scan(&id, &hash, &active)
-	if e == sql.ErrNoRows {
+	row, err := dbgen.New(r.DB).GetUserByEmail(ctx, email.String())
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fault.NotFound
 	}
-	if e != nil {
-		return nil, e
+	if err != nil {
+		return nil, err
 	}
-	return domain.RestoreUser(id, email, hash, active), nil
+	return domain.RestoreUser(row.ID, email, row.PasswordHash, row.Active), nil
 }

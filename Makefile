@@ -1,5 +1,5 @@
 COMPOSE ?= docker compose
-.PHONY: up down restart logs ps reset infra test test-unit smoke generate
+.PHONY: up down restart logs ps reset infra test test-unit smoke generate sqlc
 up:
 	$(COMPOSE) up -d --build --wait
 	@echo "Shop: http://localhost:3220 | Gateway: http://localhost:7080 | RabbitMQ: http://localhost:15672"
@@ -24,6 +24,8 @@ test-unit:
 	go test ./contracts/events ./platform/auth ./platform/httpx ./platform/sqlite ./gateway/... ./services/.../internal/domain ./services/.../internal/application ./services/.../internal/adapters/http ./services/.../internal/adapters/sqlite ./services/payment/internal/adapters/gateway
 smoke:
 	python3 scripts/smoke.py
+sqlc:
+	sqlc generate
 generate:
 	docker build --target prepared -t shop-ddd:prepared .
 	@set -e; c=$$(docker create shop-ddd:prepared /bin/true); trap 'docker rm -f "$$c" >/dev/null' EXIT; mkdir -p contracts/catalogpb; docker cp "$$c:/src/contracts/catalogpb/." contracts/catalogpb/; docker cp "$$c:/src/go.sum" go.sum; docker cp "$$c:/src/go.mod" go.mod

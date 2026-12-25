@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/pressly/goose/v3"
 	driver "modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 
@@ -100,28 +102,20 @@ func IsUniqueViolation(err error) bool {
 	return code == sqlite3.SQLITE_CONSTRAINT_UNIQUE || code == sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY
 }
 
-const MessagingSchema = `
-CREATE TABLE IF NOT EXISTS inbox_messages (
-    id TEXT PRIMARY KEY,
-    received_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
-);
-CREATE TABLE IF NOT EXISTS outbox_messages (
-    id TEXT PRIMARY KEY,
-    destination TEXT NOT NULL,
-    body TEXT NOT NULL,
-    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
-    published_at TEXT
-);
-CREATE INDEX IF NOT EXISTS outbox_pending_idx
-    ON outbox_messages(created_at, id) WHERE published_at IS NULL;
-`
-
-func Migrate(ctx context.Context, db *sql.DB, schema string, messaging bool) error {
-	if messaging {
-		schema += "\n" + MessagingSchema
+// Migrate applies embedded Goose SQL migrations from dir inside fsys.
+func Migrate(ctx context.Context, db *sql.DB, fsys fs.FS, dir string) error {
+	sub, err := fs.Sub(fsys, dir)
+	if err != nil {
+		return fmt.Errorf("migration fs %q: %w", dir, err)
 	}
-	_, err := db.ExecContext(ctx, schema)
-	return err
+	provider, err := goose.NewProvider(goose.DialectSQLite3, db, sub)
+	if err != nil {
+		return fmt.Errorf("init goose provider: %w", err)
+	}
+	if _, err := provider.Up(ctx); err != nil {
+		return fmt.Errorf("apply migrations: %w", err)
+	}
+	return nil
 }
 
 func Seen(ctx context.Context, tx *sql.Tx, id string) (bool, error) {
